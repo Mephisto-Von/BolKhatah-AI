@@ -88,7 +88,11 @@ jobs:
 
       - name: Copy the web app into the Android project
         working-directory: mobile
-        run: ./node_modules/.bin/cap sync android
+        run: |
+          set -x
+          test -f ../frontend/out/index.html || { echo "STOP: frontend/out/index.html is missing. The web export did not run."; ls -la ../frontend/; exit 1; }
+          ls -la node_modules/.bin/ | head -n 30
+          npx --yes cap sync android
 
       # Fail fast, before the slow Gradle step, if the paper-khata
       # onboarding form is not in the exported web app.
