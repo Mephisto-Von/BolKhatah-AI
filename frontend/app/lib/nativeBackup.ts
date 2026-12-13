@@ -1,63 +1,50 @@
 /**
- * Backup save for the Android app.
+ * Backup save and share for the Android app.
  *
- * In a normal browser the page downloads the file. In the Android app the
- * WebView does not save a download link, so the page calls a small native
- * helper. The helper puts the file in the phone Download folder and can open
- * the share sheet so the shopkeeper can send the file on WhatsApp or email.
+ * In a normal browser the page downloads the file itself. In the Android
+ * app the WebView does not save a download link, so the page asks the
+ * native plugin to put the file in the phone Download folder and to open
+ * the share sheet.
  */
-export type BackupSaveResult = {
-  filename: string;
-  uri: string;
-  location: string;
-};
-
 type BackupFileNative = {
-  saveBackup: (options: { filename: string; content: string }) => Promise<BackupSaveResult>;
+  saveBackup: (options: {
+    filename: string;
+    content: string;
+  }) => Promise<{ filename: string }>;
   shareBackup: (options: { filename: string; content: string }) => Promise<void>;
 };
 
-let nativePromise: Promise<{ plugin: BackupFileNative } | null> | null = null;
+let holderPromise: Promise<{ plugin: BackupFileNative } | null> | null = null;
 
-async function loadNative(): Promise<{ plugin: BackupFileNative } | null> {
-  if (typeof window === "undefined") return null;
-  const capacitor = (window as unknown as { Capacitor?: unknown }).Capacitor;
-  if (!capacitor) return null;
+async function loadHolder(): Promise<{ plugin: BackupFileNative } | null> {
   try {
     const core = await import("@capacitor/core");
     if (!core.Capacitor.isNativePlatform()) return null;
-    const plugin = core.registerPlugin<BackupFileNative>("BackupFile");
-    // Wrap the plugin in an object. The plugin proxy answers to every
-    // property name, so awaiting the proxy itself calls "then" as a
+    // Keep the plugin inside a plain holder object and only take it out
+    // after the await. Awaiting the plugin proxy itself calls "then" as a
     // native method and fails.
-    return { plugin };
+    return { plugin: core.registerPlugin<BackupFileNative>("BackupFile") };
   } catch {
     return null;
   }
 }
 
-export function isNativeBackup(): boolean {
-  if (typeof window === "undefined") return false;
-  const capacitor = (window as unknown as { Capacitor?: unknown }).Capacitor;
-  return Boolean(capacitor);
+function getHolder() {
+  if (!holderPromise) holderPromise = loadHolder();
+  return holderPromise;
 }
 
-export async function saveBackupNatively(
-  filename: string,
-  content: string
-): Promise<BackupSaveResult | null> {
-  if (!nativePromise) nativePromise = loadNative();
-  const loaded = await nativePromise;
-  const plugin = loaded?.plugin ?? null;
-  if (!plugin) return null;
-  return plugin.saveBackup({ filename, content });
+/** Save to the phone Download folder. Returns the saved name, or null in a browser. */
+export async function saveBackupNatively(filename: string, content: string) {
+  const holder = await getHolder();
+  if (!holder) return null;
+  return holder.plugin.saveBackup({ filename, content });
 }
 
-export async function shareBackupNatively(filename: string, content: string): Promise<boolean> {
-  if (!nativePromise) nativePromise = loadNative();
-  const loaded = await nativePromise;
-  const plugin = loaded?.plugin ?? null;
-  if (!plugin) return false;
-  await plugin.shareBackup({ filename, content });
+/** Open the share sheet. Returns false in a browser, where there is no sheet. */
+export async function shareBackupNatively(filename: string, content: string) {
+  const holder = await getHolder();
+  if (!holder) return false;
+  await holder.plugin.shareBackup({ filename, content });
   return true;
 }

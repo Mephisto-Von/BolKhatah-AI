@@ -189,11 +189,17 @@ export default function HomePage() {
     [notify]
   );
 
+  const getBackupFile = useCallback(async () => {
+    const data = await api.backup();
+    return {
+      content: JSON.stringify(data, null, 2),
+      filename: `bolkhata-backup-${new Date().toISOString().slice(0, 10)}.json`,
+    };
+  }, []);
+
   const handleBackup = useCallback(async () => {
     try {
-      const data = await api.backup();
-      const content = JSON.stringify(data, null, 2);
-      const filename = `bolkhata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const { content, filename } = await getBackupFile();
       // Android app: the WebView does not save a download link. The native
       // helper puts the file in the phone Download folder instead.
       const saved = await saveBackupNatively(filename, content);
@@ -205,6 +211,7 @@ export default function HomePage() {
         });
         return;
       }
+      // Browser fallback.
       const blob = new Blob([content], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -218,13 +225,11 @@ export default function HomePage() {
     } catch (error) {
       notify({ message: error instanceof ApiError ? error.message : "Backup nahi bani.", kind: "error" });
     }
-  }, [notify]);
+  }, [getBackupFile, notify]);
 
   const handleShareBackup = useCallback(async () => {
     try {
-      const data = await api.backup();
-      const content = JSON.stringify(data, null, 2);
-      const filename = `bolkhata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const { content, filename } = await getBackupFile();
       const shared = await shareBackupNatively(filename, content);
       if (!shared) {
         notify({ message: "Share sirf phone app mein kaam karta hai.", kind: "error" });
@@ -232,7 +237,7 @@ export default function HomePage() {
     } catch (error) {
       notify({ message: error instanceof ApiError ? error.message : "Backup share nahi hua.", kind: "error" });
     }
-  }, [notify]);
+  }, [getBackupFile, notify]);
 
   const handleRestore = useCallback(
     async (event: React.ChangeEvent<HTMLInputElement>) => {
