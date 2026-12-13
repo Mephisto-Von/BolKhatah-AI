@@ -487,9 +487,14 @@ npm run apk      # Android debug APK (needs JDK 17 + Android SDK)
 
 iOS needs macOS + Xcode: `npm run open:ios`.
 
-A debug APK was built on this machine: **`BolKhata-debug.apk`** (4.4 MB, package
-`pk.bolkhata.app`, minSdk 24, signed with the Android debug key). Install it with
+A debug APK can be built on this machine: **`BolKhata-debug.apk`** (package
+`pk.bolkhata.app`, minSdk 29, signed with the Android debug key). Install it with
 `adb install -r BolKhata-debug.apk`. It calls `http://192.168.1.11:8000`.
+
+GitHub Releases use a **release-signed** APK from the Release Android APK workflow:
+push a tag (`v1.1.0`), and the run attaches `BolKhata-release.apk`. It needs four
+repository secrets for the keystore. The exact names and the commands that make the
+keystore are in `MOBILE.md`, section 3.
 
 For the phone, start the API on the local network with:
 

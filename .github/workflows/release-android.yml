@@ -1,10 +1,16 @@
 name: Release Android APK
 
-# Push a version tag (for example v1.0.0) to build the app and attach
-# BolKhata-debug.apk to the matching GitHub Release.
+# Push a version tag (for example v1.1.0) to build the app, sign it with your
+# release keystore, and attach BolKhata-release.apk to the matching GitHub Release.
 # You can also run this file by hand from the Actions tab (workflow_dispatch)
-# and tick "publish_release" to reuse the latest successful main build
-# artifact, or untick it to only keep the artifact on the run.
+# and tick "publish_release" to publish, or untick it to only keep the artifact.
+#
+# Needed GitHub secrets (Settings > Secrets and variables > Actions):
+#   BOLKHATA_KEYSTORE_BASE64      your keystore file, base64 encoded
+#   BOLKHATA_KEYSTORE_PASSWORD    the keystore (store) password
+#   BOLKHATA_KEY_ALIAS            the key alias inside the keystore
+#   BOLKHATA_KEY_PASSWORD         the password of that key
+# See MOBILE.md section 3 for the command that makes the keystore and the base64 text.
 
 on:
   push:
@@ -13,12 +19,12 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish a GitHub Release with BolKhata-debug.apk"
+        description: "Publish a GitHub Release with BolKhata-release.apk"
         required: false
         type: boolean
         default: true
       release_tag:
-        description: "Tag name for the release (used only for manual runs, for example v1.0.0)"
+        description: "Tag name for the release (used only for manual runs, for example v1.1.0)"
         required: false
         type: string
         default: ""
@@ -32,7 +38,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build APK and publish the release
+    name: Build the signed APK and publish the release
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -50,7 +56,7 @@ jobs:
           else
             manual_tag="${{ inputs.release_tag }}"
             if [ -z "$manual_tag" ]; then
-              manual_tag="v1.0.0"
+              manual_tag="v1.1.0"
             fi
             echo "value=$manual_tag" >> "$GITHUB_OUTPUT"
             echo "publish=${{ inputs.publish_release }}" >> "$GITHUB_OUTPUT"
@@ -123,24 +129,77 @@ jobs:
             && echo "Opening-customers call is missing check passed." \
             || { echo "STOP: opening-customers call is missing from the web app."; exit 1; }
 
-      - name: Build the debug APK with Gradle
+      - name: Check the signing secrets are set
+        env:
+          BOLKHATA_KEYSTORE_BASE64: ${{ secrets.BOLKHATA_KEYSTORE_BASE64 }}
+          BOLKHATA_KEYSTORE_PASSWORD: ${{ secrets.BOLKHATA_KEYSTORE_PASSWORD }}
+          BOLKHATA_KEY_ALIAS: ${{ secrets.BOLKHATA_KEY_ALIAS }}
+          BOLKHATA_KEY_PASSWORD: ${{ secrets.BOLKHATA_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in BOLKHATA_KEYSTORE_BASE64 BOLKHATA_KEYSTORE_PASSWORD BOLKHATA_KEY_ALIAS BOLKHATA_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "MISSING: repository secret $name is not set."
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "STOP: add the four release secrets (see MOBILE.md section 3), then run this again."
+            exit 1
+          fi
+          echo "All four signing secrets are present."
+
+      - name: Write the keystore file from the secret
+        env:
+          BOLKHATA_KEYSTORE_BASE64: ${{ secrets.BOLKHATA_KEYSTORE_BASE64 }}
+          BOLKHATA_KEYSTORE_FILE: ${{ runner.temp }}/bolkhata-release.jks
+        run: |
+          printf '%s' "$BOLKHATA_KEYSTORE_BASE64" | base64 -d > "$BOLKHATA_KEYSTORE_FILE"
+          chmod 600 "$BOLKHATA_KEYSTORE_FILE"
+          ls -l "$BOLKHATA_KEYSTORE_FILE"
+          keytool -list -keystore "$BOLKHATA_KEYSTORE_FILE" \
+            -storepass "${{ secrets.BOLKHATA_KEYSTORE_PASSWORD }}" | grep -v "^$"
+
+      - name: Build the signed release APK with Gradle
         working-directory: mobile/android
+        env:
+          BOLKHATA_KEYSTORE_FILE: ${{ runner.temp }}/bolkhata-release.jks
+          BOLKHATA_KEYSTORE_PASSWORD: ${{ secrets.BOLKHATA_KEYSTORE_PASSWORD }}
+          BOLKHATA_KEY_ALIAS: ${{ secrets.BOLKHATA_KEY_ALIAS }}
+          BOLKHATA_KEY_PASSWORD: ${{ secrets.BOLKHATA_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --console=plain
+          ./gradlew assembleRelease --no-daemon --console=plain
+          test -f app/build/outputs/apk/release/app-release.apk \
+            || { echo "STOP: no signed app-release.apk. Check the four signing secrets."; exit 1; }
 
       - name: Put the APK at the top with its shop name
         run: |
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk BolKhata-debug.apk
-          ls -lh BolKhata-debug.apk
-          md5sum BolKhata-debug.apk
-          sha256sum BolKhata-debug.apk
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk BolKhata-release.apk
+          ls -lh BolKhata-release.apk
+          md5sum BolKhata-release.apk
+          sha256sum BolKhata-release.apk
+
+      - name: Check the APK is signed with your release key, not the debug key
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
+          echo "Using $APKSIGNER"
+          "$APKSIGNER" verify --print-certs BolKhata-release.apk | tee /tmp/certs.txt
+          if grep -qi "Android Debug" /tmp/certs.txt; then
+            echo "STOP: the APK is debug-signed."
+            exit 1
+          fi
+          if ! grep -q "Signer #1 certificate DN" /tmp/certs.txt; then
+            echo "STOP: no signer certificate found in the APK."
+            exit 1
+          fi
+          echo "APK is signed with the release key."
 
       - name: Check the fixes are inside the APK file
         run: |
           python3 - <<'PYEOF'
           import zipfile, sys
-          z = zipfile.ZipFile("BolKhata-debug.apk")
+          z = zipfile.ZipFile("BolKhata-release.apk")
           text = ""
           for n in z.namelist():
               if "/public/" in n and n.endswith(".js"):
@@ -168,18 +227,18 @@ jobs:
 
       - name: Write checksums next to the APK
         run: |
-          md5sum BolKhata-debug.apk > BolKhata-debug.apk.md5
-          sha256sum BolKhata-debug.apk > BolKhata-debug.apk.sha256
-          cat BolKhata-debug.apk.md5 BolKhata-debug.apk.sha256
+          md5sum BolKhata-release.apk > BolKhata-release.apk.md5
+          sha256sum BolKhata-release.apk > BolKhata-release.apk.sha256
+          cat BolKhata-release.apk.md5 BolKhata-release.apk.sha256
 
       - name: Keep the APK on this run for download
         uses: actions/upload-artifact@v4
         with:
-          name: BolKhata-debug-apk
+          name: BolKhata-release-apk
           path: |
-            BolKhata-debug.apk
-            BolKhata-debug.apk.md5
-            BolKhata-debug.apk.sha256
+            BolKhata-release.apk
+            BolKhata-release.apk.md5
+            BolKhata-release.apk.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -193,16 +252,16 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
-            BolKhata-debug.apk
-            BolKhata-debug.apk.md5
-            BolKhata-debug.apk.sha256
+            BolKhata-release.apk
+            BolKhata-release.apk.md5
+            BolKhata-release.apk.sha256
           body: |
             ## BolKhata Android APK ${{ steps.tag.outputs.value }}
 
-            Download `BolKhata-debug.apk` below and install it on an Android 10 or newer phone.
+            Download `BolKhata-release.apk` below and install it on an Android 10 or newer phone.
 
             ### Install
-            1. Download `BolKhata-debug.apk`.
+            1. Download `BolKhata-release.apk`.
             2. Open the file on the phone and allow install from this source if Android asks.
             3. Open BolKhata and log in with your shop username and password.
 
@@ -210,9 +269,9 @@ jobs:
             `BOLKHATA_API_BASE` setting, or `http://192.168.1.11:8000` if that is blank.
             You can change the server address in the app Settings screen on the phone.
 
-            This first public build is the debug-signed APK. It installs and updates
-            this same app, but it is not a Play Store release build. A signed release
-            build needs a private keystore that is not in this repo.
+            This file is signed with the project release keystore, not the Android debug
+            key. Keep that keystore safe: Android only installs an update with the same
+            signature, so a lost keystore means a new package name for the next release.
 
-            Checksums are in `BolKhata-debug.apk.md5` and `BolKhata-debug.apk.sha256`.
+            Checksums are in `BolKhata-release.apk.md5` and `BolKhata-release.apk.sha256`.
             Built from commit ${{ github.sha }} by the Release Android APK workflow.

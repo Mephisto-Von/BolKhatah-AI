@@ -67,8 +67,62 @@ Install the debug APK on a connected phone:
 adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Release signing: create `mobile/android/keystore.jks`, then add the signing block to
-`mobile/android/app/build.gradle` and keep the passwords out of git.
+### Release signing (GitHub Release builds)
+
+`app/build.gradle` already has a `release` signing config. It reads four environment
+variables and nothing secret is in the repo (`.gitignore` drops `*.jks` and
+`*.keystore`). The Release Android APK workflow fills the variables from GitHub
+secrets.
+
+Make the keystore **once**. Keep this file safe: Android only installs an update
+to the app if the signature is the same.
+
+```bash
+cd mobile/android
+keytool -genkeypair -v \
+  -keystore bolkhata-release.jks -alias bolkhata \
+  -keyalg RSA -keysize 2048 -validity 10000 \
+  -storetype PKCS12
+# It asks for a store password, a key password and your name/organisation.
+```
+
+Store the passwords in a password manager. Then make the base64 text for the secret:
+
+```bash
+# Git Bash on Windows:
+base64 -w0 mobile/android/bolkhata-release.jks > keystore.b64
+# macOS:
+base64 -i mobile/android/bolkhata-release.jks -o keystore.b64
+```
+
+Add these four secrets in GitHub: **Settings > Secrets and variables > Actions >
+New repository secret**.
+
+| Secret | Value |
+| --- | --- |
+| `BOLKHATA_KEYSTORE_BASE64` | the whole text in `keystore.b64` (one long line) |
+| `BOLKHATA_KEYSTORE_PASSWORD` | the store password you typed for `-keystore` |
+| `BOLKHATA_KEY_ALIAS` | `bolkhata` (the `-alias` value, or whatever you chose) |
+| `BOLKHATA_KEY_PASSWORD` | the key password (same as the store password for PKCS12) |
+
+Then delete the local copies of the base64 file. Do not commit the keystore.
+
+Test the signs locally before you push (same four variables):
+
+```bash
+export BOLKHATA_KEYSTORE_FILE="$PWD/mobile/android/bolkhata-release.jks"
+export BOLKHATA_KEYSTORE_PASSWORD='your-store-password'
+export BOLKHATA_KEY_ALIAS='bolkhata'
+export BOLKHATA_KEY_PASSWORD='your-key-password'
+cd mobile && npm run sync
+cd android && ./gradlew assembleRelease
+# -> app/build/outputs/apk/release/app-release.apk
+```
+
+Without `BOLKHATA_KEYSTORE_FILE` the release build is unsigned, and the CI
+signature check rejects it. To make a published release, bump `versionCode` and
+`versionName` in `app/build.gradle`, push a tag such as `v1.1.0`, and the workflow
+attaches `BolKhata-release.apk` to the release.
 
 ## 4. iOS app
 
