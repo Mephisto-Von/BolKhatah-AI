@@ -1,9 +1,8 @@
 apply plugin: 'com.android.application'
 
-// Release signing reads four environment variables. The CI workflow fills them
-// from GitHub secrets. Nothing secret is stored in this file.
+// Release signing reads four environment variables that the CI workflow fills from
+// GitHub secrets. No secret is stored in this file. Local debug builds ignore them.
 def keystorePath = System.getenv("BOLKHATA_KEYSTORE_FILE")
-def hasKeystore = keystorePath != null && !keystorePath.trim().isEmpty() && file(keystorePath).exists()
 
 android {
     namespace = "pk.bolkhata.app"
@@ -23,21 +22,17 @@ android {
     }
     signingConfigs {
         release {
-            if (hasKeystore) {
-                storeFile file(keystorePath)
-                storePassword System.getenv("BOLKHATA_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("BOLKHATA_KEY_ALIAS")
-                keyPassword System.getenv("BOLKHATA_KEY_PASSWORD")
-            }
+            storeFile(keystorePath ? file(keystorePath) : null)
+            storePassword System.getenv("BOLKHATA_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("BOLKHATA_KEY_ALIAS")
+            keyPassword System.getenv("BOLKHATA_KEY_PASSWORD")
         }
     }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            if (hasKeystore) {
-                signingConfig signingConfigs.release
-            }
+            signingConfig signingConfigs.release
         }
     }
 }

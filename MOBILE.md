@@ -69,10 +69,10 @@ adb install -r mobile/android/app/build/outputs/apk/debug/app-debug.apk
 
 ### Release signing (GitHub Release builds)
 
-`app/build.gradle` already has a `release` signing config. It reads four environment
+`app/build.gradle` has a `release` signing config. It reads four environment
 variables and nothing secret is in the repo (`.gitignore` drops `*.jks` and
 `*.keystore`). The Release Android APK workflow fills the variables from GitHub
-secrets.
+secrets and runs when you push a version tag.
 
 Make the keystore **once**. Keep this file safe: Android only installs an update
 to the app if the signature is the same.
@@ -119,10 +119,10 @@ cd android && ./gradlew assembleRelease
 # -> app/build/outputs/apk/release/app-release.apk
 ```
 
-Without `BOLKHATA_KEYSTORE_FILE` the release build is unsigned, and the CI
-signature check rejects it. To make a published release, bump `versionCode` and
-`versionName` in `app/build.gradle`, push a tag such as `v1.1.0`, and the workflow
-attaches `BolKhata-release.apk` to the release.
+The release build needs all four variables. If one is missing, Gradle stops with an
+error instead of writing an unsigned APK. To publish, bump `versionCode` and
+`versionName` in `app/build.gradle` and push a tag such as `v1.1.0`. The workflow
+runs only on a version tag, and it attaches `BolKhata-release.apk` to the release.
 
 ## 4. iOS app
 
