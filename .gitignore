@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+backend/bolkhata.db
+backend/*.db
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# Env
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env.local
+
+# Mobile (Capacitor)
+frontend/out/
+mobile/node_modules/
+mobile/.gradle/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
+mobile/android/app/src/main/assets/public/
+mobile/ios/App/App/public/
+mobile/ios/App/DerivedData/
+mobile/ios/App/Pods/
+BolKhata-debug.apk
+*.apk
+*.aab
+*.ipa
+*.jks
+*.keystore
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+backend/*.db-shm
+backend/*.db-wal

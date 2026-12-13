@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BolKhata</string>
+    <string name="title_activity_main">BolKhata</string>
+    <string name="package_name">pk.bolkhata.app</string>
+    <string name="custom_url_scheme">pk.bolkhata.app</string>
+</resources>

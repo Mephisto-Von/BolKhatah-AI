@@ -1,0 +1,15 @@
+{
+  "name": "BolKhata AI - Udhaar Khata",
+  "short_name": "BolKhata",
+  "description": "Urdu bol kar udhaar, wasooli aur stock likhein.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "lang": "ur-PK",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

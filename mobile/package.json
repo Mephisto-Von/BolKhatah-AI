@@ -1,0 +1,23 @@
+{
+  "name": "bolkhata-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Android (APK/AAB) and iOS shells for the BolKhata PWA",
+  "scripts": {
+    "build:web": "node scripts/build-web.mjs",
+    "sync": "npm run build:web && cap sync",
+    "add:android": "cap add android",
+    "add:ios": "cap add ios",
+    "open:android": "cap open android",
+    "open:ios": "cap open ios",
+    "apk": "npm run sync && node scripts/gradle.mjs assembleDebug",
+    "aab": "npm run sync && node scripts/gradle.mjs bundleRelease",
+    "check:android": "node scripts/gradle.mjs assembleDebug --dry-run"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^8.7.1",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/ios": "^9.2.0"
+  }
+}
