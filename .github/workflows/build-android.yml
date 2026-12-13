@@ -84,15 +84,33 @@ jobs:
         working-directory: mobile
         env:
           NEXT_PUBLIC_API_BASE: ${{ inputs.api_base || vars.BOLKHATA_API_BASE || 'http://192.168.1.11:8000' }}
-        run: npm run build:web
+        run: |
+          npm run build:web
+          # Safety net: if build:web did not leave the static export,
+          # build it directly in the frontend folder.
+          if [ ! -f ../frontend/out/index.html ]; then
+            echo "build:web left no out/index.html. Building directly in frontend/."
+            (cd ../frontend && BUILD_TARGET=native npm run build)
+          fi
+          test -f ../frontend/out/index.html && echo "Web export ready: frontend/out/index.html"
 
+      # Run cap with node directly. This avoids npx downloads and
+      # avoids any problem with the cap shortcut file on Linux.
       - name: Copy the web app into the Android project
         working-directory: mobile
         run: |
           set -x
-          test -f ../frontend/out/index.html || { echo "STOP: frontend/out/index.html is missing. The web export did not run."; ls -la ../frontend/; exit 1; }
-          ls -la node_modules/.bin/ | head -n 30
-          npx --yes cap sync android
+          if [ ! -f ../frontend/out/index.html ]; then
+            echo "STOP: frontend/out/index.html is missing." 
+            find ../frontend -maxdepth 3 -name "index.html" | head -n 20
+            ls -la ../frontend/
+            (cd ../frontend && BUILD_TARGET=native npm run build)
+          fi
+          test -f ../frontend/out/index.html || { echo "STOP: frontend/out/index.html is still missing after a direct build."; exit 1; }
+          ls -la node_modules/@capacitor/cli/bin/
+          node node_modules/@capacitor/cli/bin/capacitor --version
+          node node_modules/@capacitor/cli/bin/capacitor sync android
+          test -f android/app/src/main/assets/public/index.html && echo "cap sync put the web app in the Android project."
 
       # Fail fast, before the slow Gradle step, if the paper-khata
       # onboarding form is not in the exported web app.
