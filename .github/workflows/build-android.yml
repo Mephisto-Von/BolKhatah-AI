@@ -1,0 +1,163 @@
+name: Build Android APK
+
+# Builds the Android app on a GitHub machine, so this computer does not
+# need free disk space or the Android tools for a local build.
+# The finished BolKhata-debug.apk is kept as a build artifact.
+# Open the run page, scroll to "Artifacts", and download it there.
+#
+# checkout@v6 is required: this repo uses SHA-256 hashes, and older
+# checkout versions cannot fetch it (the same reason CI uses v6).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "mobile/**"
+      - ".github/workflows/build-android.yml"
+  workflow_dispatch:
+    inputs:
+      api_base:
+        description: "Backend address baked into the app. Blank = repo variable BOLKHATA_API_BASE, else the shop LAN address below. The app Settings screen can change it on the phone later."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v6
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK 36
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Install frontend packages
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install mobile packages
+        working-directory: mobile
+        run: npm ci
+
+      # Capacitor reads mobile/capacitor.config.ts, and that needs the
+      # TypeScript compiler. The mobile folder does not carry its own
+      # copy, so link the frontend one in for this build.
+      - name: Make TypeScript visible to Capacitor
+        run: |
+          if [ ! -e mobile/node_modules/typescript ]; then
+            ln -s ../../frontend/node_modules/typescript mobile/node_modules/typescript
+          fi
+          ls mobile/node_modules/typescript/package.json
+
+      # BUILD_TARGET=native (set inside build-web.mjs) makes Next.js
+      # export the static out/ folder that Capacitor bundles into the APK.
+      - name: Build the web app for the phone
+        working-directory: mobile
+        env:
+          NEXT_PUBLIC_API_BASE: ${{ inputs.api_base || vars.BOLKHATA_API_BASE || 'http://192.168.1.11:8000' }}
+        run: npm run build:web
+
+      - name: Copy the web app into the Android project
+        working-directory: mobile
+        run: ./node_modules/.bin/cap sync android
+
+      # Fail fast, before the slow Gradle step, if the paper-khata
+      # onboarding form is not in the exported web app.
+      - name: Check the paper-khata form is in the web app
+        run: |
+          grep -R -q "Purana khata (paper se)" frontend/out/_next/static/chunks --include="*.js" \
+            && echo "Paper-khata form found in the web app." \
+            || { echo "STOP: paper-khata form is missing from the web app."; exit 1; }
+          grep -R -q "/api/opening-customers" frontend/out/_next/static/chunks --include="*.js" \
+            && echo "Opening-customers call found in the web app." \
+            || { echo "STOP: opening-customers call is missing from the web app."; exit 1; }
+
+      - name: Build the debug APK with Gradle
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --console=plain
+
+      - name: Put the APK at the top with its shop name
+        run: |
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk BolKhata-debug.apk
+          ls -lh BolKhata-debug.apk
+          md5sum BolKhata-debug.apk
+
+      # Read the APK file itself and prove the newest fixes are inside it:
+      # paper-khata form, opening-customers call, short voice message, and
+      # no technical server words leaked into the phone app.
+      - name: Check the fixes are inside the APK file
+        run: |
+          python3 - <<'PYEOF'
+          import zipfile, sys
+          z = zipfile.ZipFile("BolKhata-debug.apk")
+          text = ""
+          for n in z.namelist():
+              if "/public/" in n and n.endswith(".js"):
+                  text += z.read(n).decode("utf-8", "ignore")
+          must_have = [
+              "Purana khata (paper se)",
+              "Purana khata load karen",
+              "/api/opening-customers",
+              "opening_balance_pkr",
+              "Awaz abhi kaam nahi kar rahi. Neeche text mein likhen.",
+          ]
+          must_not_have = ["backend/.env", "OPENAI_API_KEY", "GROQ_API_KEY"]
+          missing = [s for s in must_have if s not in text]
+          leaked = [s for s in must_not_have if s in text]
+          for s in must_have:
+              print(("FOUND    " if s in text else "MISSING  ") + s)
+          for s in must_not_have:
+              print(("LEAKED   " if s in text else "ABSENT   ") + s)
+          if missing or leaked:
+              print("STOP: the APK content check failed.")
+              sys.exit(1)
+          print("APK content check passed.")
+          PYEOF
+
+      - name: Write the APK details on the run page
+        run: |
+          {
+            echo "## BolKhata-debug.apk"
+            ls -lh BolKhata-debug.apk
+            echo
+            echo "md5: $(md5sum BolKhata-debug.apk | cut -d' ' -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the APK on this run for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: BolKhata-debug-apk
+          path: BolKhata-debug.apk
+          if-no-files-found: error
+          retention-days: 14
