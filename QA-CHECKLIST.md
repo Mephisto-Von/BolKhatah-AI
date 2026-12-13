@@ -54,6 +54,7 @@ BOLKHATA_LIVE=1 BOLKHATA_LIVE_AUDIO=/path/to/voice.m4a \
 - [ ] Backend health: open `http://127.0.0.1:8000/api/health` → `{"status":"ok"}`.
 - [ ] Demo data: `python -m app.seed` prints the 6 demo customers.
 - [ ] App loads: `http://127.0.0.1:3000` shows the shop name, two summary cards and 6 customers.
+- [ ] Paper khata: log in, open **📒 Purana khata (paper se)**, enter `Old Customer, 2500, 0321-111` on one line, tap **Purana khata load karen**. The customer appears with Rs 2,500 and no entries. Enter the same name again: it is skipped, not duplicated.
 - [ ] Green dot next to the shop name (backend reachable).
 - [ ] Stop the backend → reload the page → red dot and an error toast. Restart the backend → data returns.
 

@@ -96,6 +96,9 @@ Check it: <http://127.0.0.1:8000/api/health> — interactive docs at
 <http://127.0.0.1:8000/docs>.
 
 `python -m app.seed` is safe to re-run: it skips if the demo shop already exists.
+It prints the first shop login once, as `Login ready -> username: shop   password: ...`.
+If `SHOP_PASSWORD` is empty in `backend/.env`, that printed password is random.
+Set `SHOP_PASSWORD` in `backend/.env` before you run the seed if you want a password you choose.
 
 ### 2. Frontend (terminal 2)
 
@@ -119,7 +122,7 @@ cd backend
 .venv/bin/python -m pytest -q            # macOS / Linux
 ```
 
-Expected: **113 passed, 2 skipped** (the 2 skipped tests are the opt-in live ones).
+Expected: **122 passed, 2 skipped** (the 2 skipped tests are the opt-in live ones).
 
 What runs:
 
@@ -162,7 +165,7 @@ BOLKHATA_LIVE=1 BOLKHATA_LIVE_AUDIO=/path/to/voice.m4a \
 
 What happens in each case:
 
-- **No `BOLKHATA_LIVE=1`** → both tests are skipped: `113 passed, 2 skipped`.
+- **No `BOLKHATA_LIVE=1`** → both tests are skipped: `122 passed, 2 skipped`.
 - **`BOLKHATA_LIVE=1` but no key** → the LLM test fails with "live LLM was not reached".
 - **`BOLKHATA_LIVE=1` without `BOLKHATA_LIVE_AUDIO`** → the speech test is skipped.
 - The ordinary tests clear the keys on purpose (an autouse fixture), so a key in
@@ -240,6 +243,7 @@ require the id, and only the login token supplies it. Shop 1 exists only because
 | `POST` | `/api/voice-entry` | Audio upload (`file` field `audio`, plus `commit`). `commit=false` = preview, `commit=true` = saves immediately |
 | `POST` | `/api/voice-entry-text` | Same pipeline from text (demo box, tests) |
 | `POST` | `/api/voice-entry/commit` | Saves a preview after **Theek Hai** |
+| `POST` | `/api/opening-customers` | Enter paper-khata opening balances for a new shop. Login required. No entry rows are made; a name that already exists is skipped |
 | `GET` | `/api/customers?search=ali` | Customers, highest pending udhaar first |
 | `GET` | `/api/customers/{id}/transactions` | That customer's saved entries, newest first, with the balance |
 | `PATCH` | `/api/transactions/{id}` | Fix an entry (`type`, `amount_pkr`, `items` or `items_summary`). Balance moves by the difference and stock is re-matched to the corrected goods |
@@ -254,9 +258,12 @@ require the id, and only the login token supplies it. Shop 1 exists only because
 
 ```bash
 # 1. Login (the shop account made by `python -m app.seed`)
+# Use the password printed by the seed, or the SHOP_PASSWORD you set in backend/.env.
+# There is no fixed demo password in a fresh clone.
+SHOP_PASSWORD_INPUT='your-shop-password'
 TOKEN=$(curl -s -X POST http://127.0.0.1:8000/api/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"shop","password":"madina123"}' \
+  -d "{\"username\":\"shop\",\"password\":\"$SHOP_PASSWORD_INPUT\"}" \
   | python -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
 
 # 2. Text to ledger
@@ -271,6 +278,11 @@ curl -X POST http://127.0.0.1:8000/api/voice-entry \
 
 # 4. Reminder link
 curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/send-reminder/1
+
+# 5. Paper-khata opening balances (login required, existing names are skipped)
+curl -X POST http://127.0.0.1:8000/api/opening-customers \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"customers":[{"name":"Old Customer","opening_balance_pkr":2500,"phone_number":"0321-111"}]}'
 ```
 
 Each response has this shape:
@@ -354,6 +366,39 @@ in `frontend/app/lib/speech.ts` and can be checked without a browser:
 cp frontend/app/lib/speech.ts /tmp/speech.ts
 node --experimental-strip-types /tmp/check-speech.ts
 ```
+
+## Paper khata onboarding (opening balances)
+
+A new shop can start from its paper khata instead of an empty list. Log in first.
+Then open **📒 Purana khata (paper se)** in the app.
+Write one customer per line as `Name, amount`. Add a phone number only if you want one:
+
+```text
+Ali Raza, 2500, 0321-1234567
+Bilal Ahmed, 1800
+```
+
+Tap **Purana khata load karen**. The app calls `POST /api/opening-customers` with
+`OPENING` rows shaped like backup customers:
+
+```json
+{
+  "customers": [
+    {"name": "Ali Raza", "opening_balance_pkr": 2500, "phone_number": "0321-1234567"},
+    {"name": "Bilal Ahmed", "opening_balance_pkr": 1800}
+  ]
+}
+```
+
+The route reuses the backup field `opening_balance_pkr`. It needs no new column.
+Each row makes a customer whose balance is that amount. It makes no transaction
+rows and it does not change stock. A name that already exists in this shop is
+skipped and listed in `skipped`. It is not updated and not duplicated.
+The reply has `shop_name`, `customers_added`, `total_receivable_pkr`, and `skipped`.
+
+A later backup exports the same paper part again as `opening_balance_pkr`.
+A restore keeps it with zero entries behind it.
+Covered by `test_opening_import_puts_paper_balances_on_a_new_shop`.
 
 ## Backup and restore
 
@@ -479,7 +524,6 @@ watches free disk space during the build and stops under 1 GB.
 
 ## What the MVP does not do yet
 
-- No login or multi-shop switching (the API takes `shopkeeper_id`, default `1`).
 - No offline write queue: a voice entry needs the backend reachable.
 - Stock is reduced but never restocked automatically (no purchase entry yet).
 - Currency is PKR only; there is no multi-currency or tax handling.
