@@ -6,6 +6,7 @@ import HistoryModal from "./components/HistoryModal";
 import ReminderModal from "./components/ReminderModal";
 import { setSpeechEnabled, speak, speechEnabled, spokenPreview, spokenSaved } from "./lib/speech";
 import MicButton from "./components/MicButton";
+import { saveBackupNatively, shareBackupNatively } from "./lib/nativeBackup";
 import {
   ApiError,
   api,
@@ -191,11 +192,24 @@ export default function HomePage() {
   const handleBackup = useCallback(async () => {
     try {
       const data = await api.backup();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const content = JSON.stringify(data, null, 2);
+      const filename = `bolkhata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      // Android app: the WebView does not save a download link. The native
+      // helper puts the file in the phone Download folder instead.
+      const saved = await saveBackupNatively(filename, content);
+      if (saved) {
+        notify({
+          message: `Backup file save ho gayi: ${saved.filename}`,
+          detail: "File phone ke Download folder mein hai. Ise sambhal kar rakhen.",
+          kind: "ok",
+        });
+        return;
+      }
+      const blob = new Blob([content], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `bolkhata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.download = filename;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -203,6 +217,20 @@ export default function HomePage() {
       notify({ message: "Backup file download ho gayi. Ise sambhal kar rakhen.", kind: "ok" });
     } catch (error) {
       notify({ message: error instanceof ApiError ? error.message : "Backup nahi bani.", kind: "error" });
+    }
+  }, [notify]);
+
+  const handleShareBackup = useCallback(async () => {
+    try {
+      const data = await api.backup();
+      const content = JSON.stringify(data, null, 2);
+      const filename = `bolkhata-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const shared = await shareBackupNatively(filename, content);
+      if (!shared) {
+        notify({ message: "Share sirf phone app mein kaam karta hai.", kind: "error" });
+      }
+    } catch (error) {
+      notify({ message: error instanceof ApiError ? error.message : "Backup share nahi hua.", kind: "error" });
     }
   }, [notify]);
 
@@ -609,6 +637,9 @@ export default function HomePage() {
           <p className="backup-line">Khata ki ek copy apne paas rakhen. File kisi bhi din wapas load ho sakti hai.</p>
           <button type="button" className="btn" onClick={() => void handleBackup()}>
             ⬇️ Backup download karen
+          </button>
+          <button type="button" className="btn ghost" onClick={() => void handleShareBackup()}>
+            ↗️ Backup share karen
           </button>
           <label className="btn ghost file-btn">
             ⬆️ Backup load karen
