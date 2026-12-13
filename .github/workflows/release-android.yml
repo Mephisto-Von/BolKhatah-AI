@@ -1,0 +1,218 @@
+name: Release Android APK
+
+# Push a version tag (for example v1.0.0) to build the app and attach
+# BolKhata-debug.apk to the matching GitHub Release.
+# You can also run this file by hand from the Actions tab (workflow_dispatch)
+# and tick "publish_release" to reuse the latest successful main build
+# artifact, or untick it to only keep the artifact on the run.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a GitHub Release with BolKhata-debug.apk"
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: "Tag name for the release (used only for manual runs, for example v1.0.0)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build APK and publish the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Decide the release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "value=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            manual_tag="${{ inputs.release_tag }}"
+            if [ -z "$manual_tag" ]; then
+              manual_tag="v1.0.0"
+            fi
+            echo "value=$manual_tag" >> "$GITHUB_OUTPUT"
+            echo "publish=${{ inputs.publish_release }}" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK 36
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      - name: Install frontend packages
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install mobile packages
+        working-directory: mobile
+        run: npm ci
+
+      - name: Make TypeScript visible to Capacitor
+        run: |
+          if [ ! -e mobile/node_modules/typescript ]; then
+            ln -s ../../frontend/node_modules/typescript mobile/node_modules/typescript
+          fi
+          ls mobile/node_modules/typescript/package.json
+
+      - name: Build the web app for the phone
+        working-directory: mobile
+        env:
+          NEXT_PUBLIC_API_BASE: ${{ vars.BOLKHATA_API_BASE || 'http://192.168.1.11:8000' }}
+        run: |
+          npm run build:web
+          if [ ! -f ../frontend/out/index.html ]; then
+            echo "build:web left no out/index.html. Building directly in frontend/."
+            (cd ../frontend && BUILD_TARGET=native npm run build)
+          fi
+          test -f ../frontend/out/index.html && echo "Web export ready: frontend/out/index.html"
+
+      - name: Copy the web app into the Android project
+        working-directory: mobile
+        run: |
+          set -x
+          test -f ../frontend/out/index.html || { echo "STOP: frontend/out/index.html is missing."; exit 1; }
+          node node_modules/@capacitor/cli/bin/capacitor --version
+          node node_modules/@capacitor/cli/bin/capacitor sync android
+          test -f android/app/src/main/assets/public/index.html && echo "cap sync put the web app in the Android project."
+
+      - name: Check the paper-khata form is in the web app
+        run: |
+          grep -R -q "Purana khata (paper se)" frontend/out/_next/static/chunks --include="*.js" \
+            && echo "Paper-khata form found in the web app." \
+            || { echo "STOP: paper-khata form is missing from the web app."; exit 1; }
+          grep -R -q "/api/opening-customers" frontend/out/_next/static/chunks --include="*.js" \
+            && echo "Opening-customers call is missing check passed." \
+            || { echo "STOP: opening-customers call is missing from the web app."; exit 1; }
+
+      - name: Build the debug APK with Gradle
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --console=plain
+
+      - name: Put the APK at the top with its shop name
+        run: |
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk BolKhata-debug.apk
+          ls -lh BolKhata-debug.apk
+          md5sum BolKhata-debug.apk
+          sha256sum BolKhata-debug.apk
+
+      - name: Check the fixes are inside the APK file
+        run: |
+          python3 - <<'PYEOF'
+          import zipfile, sys
+          z = zipfile.ZipFile("BolKhata-debug.apk")
+          text = ""
+          for n in z.namelist():
+              if "/public/" in n and n.endswith(".js"):
+                  text += z.read(n).decode("utf-8", "ignore")
+          must_have = [
+              "Purana khata (paper se)",
+              "Purana khata load karen",
+              "/api/opening-customers",
+              "opening_balance_pkr",
+              "Awaz abhi kaam nahi kar rahi. Neeche text mein likhen.",
+              "BackupFile",
+          ]
+          must_not_have = ["backend/.env", "OPENAI_API_KEY", "GROQ_API_KEY"]
+          missing = [s for s in must_have if s not in text]
+          leaked = [s for s in must_not_have if s in text]
+          for s in must_have:
+              print(("FOUND    " if s in text else "MISSING  ") + s)
+          for s in must_not_have:
+              print(("LEAKED   " if s in text else "ABSENT   ") + s)
+          if missing or leaked:
+              print("STOP: the APK content check failed.")
+              sys.exit(1)
+          print("APK content check passed.")
+          PYEOF
+
+      - name: Write checksums next to the APK
+        run: |
+          md5sum BolKhata-debug.apk > BolKhata-debug.apk.md5
+          sha256sum BolKhata-debug.apk > BolKhata-debug.apk.sha256
+          cat BolKhata-debug.apk.md5 BolKhata-debug.apk.sha256
+
+      - name: Keep the APK on this run for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: BolKhata-debug-apk
+          path: |
+            BolKhata-debug.apk
+            BolKhata-debug.apk.md5
+            BolKhata-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the GitHub Release with the APK
+        if: steps.tag.outputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.value }}
+          name: BolKhata ${{ steps.tag.outputs.value }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            BolKhata-debug.apk
+            BolKhata-debug.apk.md5
+            BolKhata-debug.apk.sha256
+          body: |
+            ## BolKhata Android APK ${{ steps.tag.outputs.value }}
+
+            Download `BolKhata-debug.apk` below and install it on an Android 10 or newer phone.
+
+            ### Install
+            1. Download `BolKhata-debug.apk`.
+            2. Open the file on the phone and allow install from this source if Android asks.
+            3. Open BolKhata and log in with your shop username and password.
+
+            The app calls your shop backend. By default it uses your repo
+            `BOLKHATA_API_BASE` setting, or `http://192.168.1.11:8000` if that is blank.
+            You can change the server address in the app Settings screen on the phone.
+
+            This first public build is the debug-signed APK. It installs and updates
+            this same app, but it is not a Play Store release build. A signed release
+            build needs a private keystore that is not in this repo.
+
+            Checksums are in `BolKhata-debug.apk.md5` and `BolKhata-debug.apk.sha256`.
+            Built from commit ${{ github.sha }} by the Release Android APK workflow.
