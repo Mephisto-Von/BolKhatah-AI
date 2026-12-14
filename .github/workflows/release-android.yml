@@ -24,7 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      BOLKHATA_KEYSTORE_FILE: ${{ runner.temp }}/bolkhata-release.jks
+      # github.workspace is allowed in a job-level env block; runner.temp is not,
+      # and using it there makes GitHub reject the whole file before it starts.
+      BOLKHATA_KEYSTORE_FILE: ${{ github.workspace }}/bolkhata-release.jks
       BOLKHATA_KEYSTORE_PASSWORD: ${{ secrets.BOLKHATA_KEYSTORE_PASSWORD }}
       BOLKHATA_KEY_ALIAS: ${{ secrets.BOLKHATA_KEY_ALIAS }}
       BOLKHATA_KEY_PASSWORD: ${{ secrets.BOLKHATA_KEY_PASSWORD }}
