@@ -166,10 +166,14 @@ Installed into `%LOCALAPPDATA%\BolKhataBuild` (no admin rights, safe to delete):
 
 Built and checked:
 
-- **`BolKhata-debug.apk`** — 4.4 MB, in the project root.
-  `aapt` shows `package: pk.bolkhata.app`, minSdk 24, targetSdk 36 and
+- **`BolKhata-debug.apk`** — 10.3 MB (10,342,089 bytes), in the project root.
+  Built from the current `main` (versionCode 2, versionName 1.1).
+  `aapt` shows `package: pk.bolkhata.app`, minSdk 29, targetSdk 36 and
   `RECORD_AUDIO`. `apksigner verify` passes with the Android debug certificate, so
-  the file installs on a phone.
+  the file installs on a phone (local development only).
+- **`BolKhata-release.apk`** (from GitHub Releases) — about 8.5 MB (8,489,718 bytes).
+  minSdk 29, targetSdk 36, signed with the release keystore. Install over the
+  debug build or v1.0.0 to update. Needs the four GitHub secrets (see section 3).
 - The APK calls `http://192.168.1.11:8000` (this computer's LAN address at build time).
 - `mobile/ios/` is generated and configured, but an `.ipa` cannot be built on Windows.
 
