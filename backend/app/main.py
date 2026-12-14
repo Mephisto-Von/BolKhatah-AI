@@ -99,6 +99,42 @@ def reset_login_rate_limit() -> None:
     _login_attempts.clear()
 
 
+def _client_ip(request: Request) -> str:
+    """Real phone IP for the login rate limit.
+
+    Behind the host proxy every phone looks like the proxy IP, so keying on
+    that one address would let one bad phone block every shop. The proxy
+    writes the real phone IP into X-Forwarded-For. Trust that header only
+    when the direct peer is a trusted proxy (TRUSTED_PROXY_HOSTS, or "*"),
+    otherwise a phone could forge a fresh IP on each try and skip the limit.
+    With no proxy in front, fall back to the direct IP. "unknown" covers
+    tests and odd requests with no IP at all.
+
+    Read the chain from the right, not the left. Each proxy appends the peer
+    it saw, so the right end is the hop our own proxy added. A phone can put
+    anything it likes at the left end, so the left value is not safe to use.
+    """
+    direct = request.client.host if request.client and request.client.host else "unknown"
+    trusted = [h.strip() for h in settings.trusted_proxy_hosts.split(",") if h.strip()]
+    if "*" not in trusted and direct not in trusted:
+        return direct
+
+    # Walk the chain from the right. Skip known proxies and non-IP text; the
+    # first address left is the phone. Nothing found means the direct IP.
+    import ipaddress
+
+    for part in reversed(request.headers.get("x-forwarded-for", "").split(",")):
+        candidate = part.strip()
+        if not candidate or candidate in trusted:
+            continue
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        return candidate
+    return direct
+
+
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
@@ -171,8 +207,8 @@ def health() -> HealthOut:
 @app.post("/api/login", response_model=LoginOut)
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
     """Exchange the shop username and password for a bearer token."""
-    # One IP address. "unknown" covers tests and odd requests with no IP.
-    key = request.client.host if request.client and request.client.host else "unknown"
+    # One real phone IP (see _client_ip). "unknown" covers tests with no IP.
+    key = _client_ip(request)
     if not _check_login_rate_limit(key):
         raise HTTPException(
             status_code=429,

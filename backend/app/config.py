@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     shop_username: str = "shop"
     shop_password: str = ""
 
+    # Trusted proxy addresses for the login rate limit, comma-separated.
+    # Empty (default) = trust no proxy: the direct IP is used, which is right
+    # for local/LAN runs. On a public host set this to the host proxy IP (for
+    # example "127.0.0.1" when the proxy runs on the same machine), or "*"
+    # only when the host guarantees clients cannot forge forwarded headers.
+    # Only then may X-Forwarded-For override the direct IP.
+    trusted_proxy_hosts: str = ""
+
     stt_provider: str = "auto"  # auto | openai | groq
     stt_model: str = "whisper-1"
     groq_stt_model: str = "whisper-large-v3"

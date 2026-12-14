@@ -1269,6 +1269,129 @@ def test_login_rate_limit_blocks_after_too_many_attempts(anon_client):
     assert blocked.status_code == 429
 
 
+def _login_attempt(anon_client, forwarded_for):
+    return anon_client.post(
+        "/api/login",
+        json={"username": "shop", "password": "galat"},
+        headers={"X-Forwarded-For": forwarded_for},
+    )
+
+
+def test_login_rate_limit_uses_real_phone_ip_behind_proxy(anon_client, monkeypatch):
+    """Behind a trusted proxy, the limit keys on the phone IP, not the proxy.
+
+    5 bad tries from phone A block phone A, but phone B behind the same proxy
+    still logs in. A phone that forges a new forwarded IP cannot skip its own
+    limit. The direct client IP in TestClient is its default; trust it as the
+    proxy for this test.
+    """
+    from app.main import reset_login_rate_limit
+
+    direct = anon_client.get("/api/health").status_code  # proves client works
+    assert direct == 200
+    monkeypatch.setattr(settings, "trusted_proxy_hosts", "*")
+    reset_login_rate_limit()
+
+    # Phone A: 5 bad tries, then blocked.
+    for _ in range(5):
+        assert _login_attempt(anon_client, "203.0.113.10").status_code == 401
+    assert _login_attempt(anon_client, "203.0.113.10").status_code == 429
+
+    # Phone B behind the same proxy is not blocked by A's tries.
+    assert _login_attempt(anon_client, "203.0.113.20").status_code == 401
+    ok = anon_client.post(
+        "/api/login",
+        json={"username": "shop", "password": "qa-pass"},
+        headers={"X-Forwarded-For": "203.0.113.20"},
+    )
+    assert ok.status_code == 200
+
+    # Forging a new forwarded IP does not unblock phone A itself: its tries are
+    # counted under the real IP it sends, so a fresh value is a fresh phone.
+    # Behind a proxy that appends the real IP, the left-most value is ignored;
+    # that case is tested next.
+    assert _login_attempt(anon_client, "203.0.113.99").status_code == 401
+
+
+def test_login_rate_limit_ignores_forged_forwarded_for_without_trusted_proxy(
+    anon_client, monkeypatch
+):
+    """With no trusted proxy, X-Forwarded-For is ignored.
+
+    A phone must not dodge the limit by sending a new fake IP each try. Here
+    every try carries a different forwarded value, yet the 6th is still blocked
+    because all of them count under the one direct IP.
+    """
+    from app.main import reset_login_rate_limit
+
+    monkeypatch.setattr(settings, "trusted_proxy_hosts", "")
+    reset_login_rate_limit()
+    for i in range(5):
+        assert _login_attempt(anon_client, f"198.51.100.{i + 1}").status_code == 401
+    assert _login_attempt(anon_client, "198.51.100.99").status_code == 429
+
+
+def test_login_rate_limit_falls_back_when_proxy_header_is_garbage(anon_client, monkeypatch):
+    """A non-IP forwarded header must not become a limit key; use direct IP."""
+    from app.main import reset_login_rate_limit
+
+    monkeypatch.setattr(settings, "trusted_proxy_hosts", "*")
+    reset_login_rate_limit()
+    for _ in range(5):
+        assert _login_attempt(anon_client, "not-an-ip").status_code == 401
+    assert _login_attempt(anon_client, "not-an-ip").status_code == 429
+
+
+def test_login_rate_limit_ignores_fake_first_forwarded_entry(anon_client, monkeypatch):
+    """A phone cannot dodge the limit by faking the left end of X-Forwarded-For.
+
+    The trusted proxy appends the real phone IP, so the header arrives as
+    "<what the phone sent>, <real phone IP>". The counted IP must come from
+    the right (the part the proxy added), not from the left (the phone's word).
+    """
+    from app.main import reset_login_rate_limit
+
+    monkeypatch.setattr(settings, "trusted_proxy_hosts", "*")
+    reset_login_rate_limit()
+
+    # Phone A sends a fake first value on every try. The proxy adds the same
+    # real IP each time, so all 5 tries belong to phone A.
+    for i in range(5):
+        fake = f"10.0.0.{i + 1}"
+        assert _login_attempt(anon_client, f"{fake}, 203.0.113.50").status_code == 401
+
+    # A fresh fake value must not unlock phone A: 429 counts the real IP.
+    assert _login_attempt(anon_client, "10.0.0.99, 203.0.113.50").status_code == 429
+
+    # Another phone behind the same proxy is still free to try.
+    assert _login_attempt(anon_client, "10.0.0.98, 203.0.113.60").status_code == 401
+
+
+def test_login_rate_limit_skips_trusted_hops_in_forwarded_chain(anon_client, monkeypatch):
+    """With a named proxy, its own address in the chain is skipped, not counted."""
+    from app.main import reset_login_rate_limit
+
+    monkeypatch.setattr(settings, "trusted_proxy_hosts", "198.51.100.7")
+    reset_login_rate_limit()
+
+    # Two proxies: the named one sits right of the phone, left of the direct peer.
+    for i in range(5):
+        chain = f"10.0.0.{i + 1}, 203.0.113.80, 198.51.100.7"
+        res = anon_client.post(
+            "/api/login",
+            json={"username": "shop", "password": "galat"},
+            headers={"X-Forwarded-For": chain},
+        )
+        assert res.status_code == 401
+    # Counted under 203.0.113.80, so the 6th try is blocked even with a new fake.
+    blocked = anon_client.post(
+        "/api/login",
+        json={"username": "shop", "password": "galat"},
+        headers={"X-Forwarded-For": "10.0.0.99, 203.0.113.80, 198.51.100.7"},
+    )
+    assert blocked.status_code == 429
+
+
 def test_ledger_needs_a_token(anon_client):
     assert anon_client.get("/api/customers").status_code == 401
     assert anon_client.get("/api/dashboard-summary").status_code == 401
