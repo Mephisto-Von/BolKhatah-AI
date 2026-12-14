@@ -191,7 +191,7 @@ Manual field testing (phone, voice, WhatsApp, APK): see `QA-CHECKLIST.md`.
 | `STT_PROVIDER` | `auto` | `auto` \| `openai` \| `groq` |
 | `LLM_PROVIDER` | `auto` | `auto` \| `openai` \| `gemini` \| `groq` \| `offline` |
 | `AUTH_SECRET` | empty | Signs the login tokens. Empty = random per start, so a restart logs everyone out |
-| `TOKEN_TTL_HOURS` | `720` | How long a login lasts (30 days) |
+| `TOKEN_TTL_HOURS` | `168` | How long a login lasts (7 days) |
 | `SHOP_USERNAME`, `SHOP_PASSWORD` | `shop`, empty | The login that `python -m app.seed` creates |
 | `OPENAI_API_KEY`, `GROQ_API_KEY`, `GEMINI_API_KEY` | empty | Leave empty to run on the rule-based parser |
 | `CORS_ORIGINS` | `http://localhost:3000,...` | Allowed frontend origins |

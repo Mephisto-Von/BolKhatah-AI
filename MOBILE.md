@@ -16,8 +16,8 @@ mobile/     Capacitor project
 
 The API is locked. The app opens on a login screen: username and password of the
 shop account (`python -m app.seed` creates it, values from `SHOP_USERNAME` /
-`SHOP_PASSWORD` in `backend/.env`). The token is kept on the phone for 30 days
-(`TOKEN_TTL_HOURS`), so the shopkeeper logs in once.
+`SHOP_PASSWORD` in `backend/.env`). The token is kept on the phone for 7 days
+(`TOKEN_TTL_HOURS=168` by default), so the shopkeeper logs in about once a week.
 
 ## 1. Point the app at a reachable backend
 
