@@ -244,8 +244,14 @@ export default function HomePage() {
       const file = event.target.files?.[0];
       event.target.value = "";
       if (!file) return;
+      const current = summary
+        ? `${summary.customers_count} customers, ${formatPKR(summary.total_receivable_pkr)} baqaya.`
+        : "khata load nahi hua.";
       const ok = window.confirm(
-        `"${file.name}" load karen?\nMojooda khata is file se badal jayega.`
+        `"${file.name}" load karen?\n\n` +
+          `Mojooda khata: ${current}\n` +
+          "Yeh khata is file se poora badal jayega.\n\n" +
+          "Pehle backup banayen (Backup download karen), taake purana khata wapas aa sake."
       );
       if (!ok) return;
       try {
@@ -263,7 +269,7 @@ export default function HomePage() {
         });
       }
     },
-    [load, notify, search]
+    [load, notify, search, summary]
   );
 
   const handleOpeningImport = useCallback(
