@@ -77,31 +77,21 @@ async def _ledger_error_handler(_request, exc: ledger.LedgerError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": "ledger_error"})
 
 
-# --------------------------------------------------------------------------- #
-# Login rate limit (in-memory, per client IP)
-# --------------------------------------------------------------------------- #
-
-LOGIN_RATE_LIMIT = 5
-LOGIN_RATE_WINDOW_SECONDS = 60.0
+# Login rate limit: 5 failed tries per minute from one IP, in memory only.
+# A restart clears it. Tests clear it with reset_login_rate_limit().
 _login_attempts: dict[str, list[float]] = defaultdict(list)
 
 
-def _login_rate_key(request: Request) -> str:
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
-
-
 def _check_login_rate_limit(key: str) -> bool:
-    """Return True when the attempt is allowed, False when it is blocked."""
+    """Drop tries older than a minute. Return False when this IP is over the limit."""
     now = time.time()
-    attempts = _login_attempts[key]
-    cutoff = now - LOGIN_RATE_WINDOW_SECONDS
-    _login_attempts[key] = [t for t in attempts if t > cutoff]
-    if len(_login_attempts[key]) >= LOGIN_RATE_LIMIT:
-        return False
-    _login_attempts[key].append(now)
-    return True
+    attempts = [t for t in _login_attempts[key] if t > now - 60]
+    _login_attempts[key] = attempts
+    return len(attempts) < 5
+
+
+def _record_login_failure(key: str) -> None:
+    _login_attempts[key].append(time.time())
 
 
 def reset_login_rate_limit() -> None:
@@ -181,13 +171,19 @@ def health() -> HealthOut:
 @app.post("/api/login", response_model=LoginOut)
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
     """Exchange the shop username and password for a bearer token."""
-    if not _check_login_rate_limit(_login_rate_key(request)):
+    # One IP address. "unknown" covers tests and odd requests with no IP.
+    key = request.client.host if request.client and request.client.host else "unknown"
+    if not _check_login_rate_limit(key):
         raise HTTPException(
             status_code=429,
             detail="Bahut zyada login koshishen. Thodi der baad try karen.",
+            headers={"Retry-After": "60"},
         )
+    # Wrong passwords count toward the limit. The right password does not.
+    # A blocked (429) try does not count either, so it cannot extend the wait.
     shop = authenticate(db, payload.username, payload.password)
     if shop is None:
+        _record_login_failure(key)
         raise HTTPException(
             status_code=401,
             detail="Username ya password galat hai.",

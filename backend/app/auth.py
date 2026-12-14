@@ -37,10 +37,12 @@ def _secret_bytes() -> bytes:
         return configured.encode("utf-8")
     if _secret is None:
         _secret = secrets.token_urlsafe(32).encode("utf-8")
+        # Loud on purpose: the random secret changes on restart, so every restart
+        # logs the shop out. Set AUTH_SECRET in backend/.env before online use.
         msg = (
-            "AUTH_SECRET is empty: a random secret is used and every restart logs the shop out. "
-            "Set AUTH_SECRET in backend/.env before putting this API on the internet. "
-            "Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+            "AUTH_SECRET is empty! Set AUTH_SECRET in backend/.env "
+            "(python -c \"import secrets; print(secrets.token_urlsafe(32))\"). "
+            "Every restart logs the shop out while it is empty."
         )
         logger.critical(msg)
         print("\n" + "!" * 70 + "\n  WARNING: " + msg + "\n" + "!" * 70 + "\n", file=sys.stderr, flush=True)
