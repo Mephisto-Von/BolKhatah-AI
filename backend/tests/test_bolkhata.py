@@ -1144,6 +1144,18 @@ def test_login_unknown_user_is_401(client):
     assert res.status_code == 401
 
 
+def test_login_rate_limit_blocks_after_too_many_attempts(anon_client):
+    """After 5 failed logins from one IP, the next one is rejected with 429."""
+    from app.main import reset_login_rate_limit
+
+    reset_login_rate_limit()
+    for _ in range(5):
+        res = anon_client.post("/api/login", json={"username": "shop", "password": "galat"})
+        assert res.status_code == 401
+    blocked = anon_client.post("/api/login", json={"username": "shop", "password": "galat"})
+    assert blocked.status_code == 429
+
+
 def test_ledger_needs_a_token(anon_client):
     assert anon_client.get("/api/customers").status_code == 401
     assert anon_client.get("/api/dashboard-summary").status_code == 401

@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     # Login. AUTH_SECRET signs the tokens; generate one with:
     #   python -c "import secrets; print(secrets.token_urlsafe(32))"
     auth_secret: str = ""
-    token_ttl_hours: int = 720  # 30 days
+    token_ttl_hours: int = 168  # 7 days (was 30; shorter is safer on the internet)
     # Used by `python -m app.seed` to create or repair the shop login.
     shop_username: str = "shop"
     shop_password: str = ""

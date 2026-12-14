@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections import defaultdict
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
@@ -73,6 +75,38 @@ async def _pipeline_error_handler(_request, exc: PipelineError):
 @app.exception_handler(ledger.LedgerError)
 async def _ledger_error_handler(_request, exc: ledger.LedgerError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": "ledger_error"})
+
+
+# --------------------------------------------------------------------------- #
+# Login rate limit (in-memory, per client IP)
+# --------------------------------------------------------------------------- #
+
+LOGIN_RATE_LIMIT = 5
+LOGIN_RATE_WINDOW_SECONDS = 60.0
+_login_attempts: dict[str, list[float]] = defaultdict(list)
+
+
+def _login_rate_key(request: Request) -> str:
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _check_login_rate_limit(key: str) -> bool:
+    """Return True when the attempt is allowed, False when it is blocked."""
+    now = time.time()
+    attempts = _login_attempts[key]
+    cutoff = now - LOGIN_RATE_WINDOW_SECONDS
+    _login_attempts[key] = [t for t in attempts if t > cutoff]
+    if len(_login_attempts[key]) >= LOGIN_RATE_LIMIT:
+        return False
+    _login_attempts[key].append(now)
+    return True
+
+
+def reset_login_rate_limit() -> None:
+    """Clear the in-memory login attempt store (used by tests)."""
+    _login_attempts.clear()
 
 
 # --------------------------------------------------------------------------- #
@@ -145,8 +179,13 @@ def health() -> HealthOut:
 
 
 @app.post("/api/login", response_model=LoginOut)
-def login(payload: LoginIn, db: Session = Depends(get_db)) -> LoginOut:
+def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
     """Exchange the shop username and password for a bearer token."""
+    if not _check_login_rate_limit(_login_rate_key(request)):
+        raise HTTPException(
+            status_code=429,
+            detail="Bahut zyada login koshishen. Thodi der baad try karen.",
+        )
     shop = authenticate(db, payload.username, payload.password)
     if shop is None:
         raise HTTPException(

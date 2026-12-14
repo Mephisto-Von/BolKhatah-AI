@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import secrets
+import sys
 import time
 from typing import Optional
 
@@ -36,9 +37,13 @@ def _secret_bytes() -> bytes:
         return configured.encode("utf-8")
     if _secret is None:
         _secret = secrets.token_urlsafe(32).encode("utf-8")
-        logger.warning(
-            "AUTH_SECRET not set: every restart logs the shop out. Add AUTH_SECRET to backend/.env."
+        msg = (
+            "AUTH_SECRET is empty: a random secret is used and every restart logs the shop out. "
+            "Set AUTH_SECRET in backend/.env before putting this API on the internet. "
+            "Generate one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
         )
+        logger.critical(msg)
+        print("\n" + "!" * 70 + "\n  WARNING: " + msg + "\n" + "!" * 70 + "\n", file=sys.stderr, flush=True)
     return _secret
 
 
