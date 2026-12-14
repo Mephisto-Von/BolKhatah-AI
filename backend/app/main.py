@@ -284,7 +284,7 @@ def commit_entry(
             or build_confirmation(entry, current_balance_pkr=balance)
         )
 
-    result = ledger.apply_entry(db, shop_id, entry, commit=True)
+    result = ledger.apply_entry(db, shop_id, entry, commit=True, client_id=payload.client_id)
     # CHECK_BALANCE writes nothing, so it is never "committed".
     return _to_response(entry, result, committed=result["transaction"] is not None)
 

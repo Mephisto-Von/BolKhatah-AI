@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -75,6 +76,13 @@ class Transaction(Base):
     customer_id: Mapped[int] = mapped_column(
         ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # Denormalized shop id, so the same client_id can be used by two shops
+    # without clashing. Null on rows saved before this column existed.
+    shopkeeper_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # The phone's own number for this entry. A resend after a lost reply
+    # carries the same number, so the server saves the entry only once.
+    # Null when the phone sent no number (older app versions).
+    client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     type: Mapped[str] = mapped_column(String(32), nullable=False)
     amount_pkr: Mapped[float] = mapped_column(Float, nullable=False)
     items_summary: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -95,6 +103,9 @@ class Transaction(Base):
             "type IN ('UDHAAR_GIVEN', 'PAYMENT_RECEIVED')", name="ck_transactions_type"
         ),
         Index("ix_transactions_customer_created", "customer_id", "created_at"),
+        # One client_id per shop. Null values never clash in SQLite/Postgres,
+        # so old rows without a client_id stay valid.
+        UniqueConstraint("shopkeeper_id", "client_id", name="uq_transactions_shop_client"),
     )
 
 

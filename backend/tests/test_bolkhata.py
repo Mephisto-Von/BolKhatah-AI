@@ -23,7 +23,7 @@ from typing import Any, Optional
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete as sa_delete, func, select
+from sqlalchemy import create_engine, delete as sa_delete, func, select, update as sa_update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import ai_pipeline, ledger
@@ -1045,6 +1045,119 @@ def test_commit_after_confirm_saves_once(client):
 
     summary = client.get("/api/dashboard-summary?shopkeeper_id=1").json()
     assert summary["total_receivable_pkr"] == 5000.0
+
+
+def test_commit_same_client_id_twice_saves_once(client, db):
+    """A resent commit with the same client_id must not save a second entry."""
+    base_payload = {
+        "shopkeeper_id": 1,
+        "client_id": "qa-client-001",
+        "intent": "ADD_UDHAAR",
+        "customer_name": "Ali Raza",
+        "amount_pkr": 1500,
+        "items": [{"name": "Chawal", "quantity": 5, "unit": "kg"}],
+        "raw_transcript": "Ali bhai ke naam 1500 rupay 5 kilo chawal likh lo",
+        "confidence_score": 0.94,
+    }
+
+    first = client.post("/api/voice-entry/commit", json=base_payload)
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["committed"] is True
+    assert first_body["transaction_id"] is not None
+    assert balance(db, "Ali Raza") == 2500.0  # 1000 seeded + 1500
+    assert transaction_count(db) == 1
+    assert stock(db, "Chawal") == 35.0  # 40 - 5, moved only once
+
+    # Same phone number again (lost reply / retry): no new row, no new move.
+    second = client.post("/api/voice-entry/commit", json=base_payload)
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body["committed"] is True
+    assert second_body["transaction_id"] == first_body["transaction_id"]
+    assert balance(db, "Ali Raza") == 2500.0
+    assert transaction_count(db) == 1
+    assert stock(db, "Chawal") == 35.0
+
+    # A different number is a different entry and saves normally.
+    third = client.post(
+        "/api/voice-entry/commit", json={**base_payload, "client_id": "qa-client-002"}
+    )
+    assert third.status_code == 200, third.text
+    assert third.json()["transaction_id"] != first_body["transaction_id"]
+    assert balance(db, "Ali Raza") == 4000.0
+    assert transaction_count(db) == 2
+
+    # No number at all behaves as before: each send saves.
+    no_id = {k: v for k, v in base_payload.items() if k != "client_id"}
+    client.post("/api/voice-entry/commit", json=no_id)
+    client.post("/api/voice-entry/commit", json=no_id)
+    assert transaction_count(db) == 4
+
+
+def test_commit_same_client_id_race_returns_saved_entry(client, db, session_factory, monkeypatch):
+    """Two sends with one client_id at the same moment: one row, both replies OK.
+
+    The race is forced inside the window between the duplicate check and the
+    insert: another writer saves the same client_id first, from its own session.
+    """
+    real_find = ledger.find_by_client_id
+    raced = {"done": False}
+    winner_id = {"value": None}
+
+    def find_or_lose_race(db_session, shopkeeper_id, client_id):
+        row = real_find(db_session, shopkeeper_id, client_id)
+        if row is not None or raced["done"]:
+            return row
+        raced["done"] = True
+        # The other request reaches the database first, before our insert.
+        with session_factory() as other:
+            customer = other.scalar(select(Customer).where(Customer.name == "Ali Raza"))
+            other.add(
+                Transaction(
+                    customer_id=customer.id,
+                    shopkeeper_id=shopkeeper_id,
+                    client_id=client_id,
+                    type=UDHAAR_GIVEN,
+                    amount_pkr=1500.0,
+                )
+            )
+            other.execute(
+                sa_update(Customer)
+                .where(Customer.id == customer.id)
+                .values(total_balance_pkr=Customer.total_balance_pkr + 1500.0)
+                .execution_options(synchronize_session=False)
+            )
+            other.commit()
+            winner_id["value"] = other.scalar(
+                select(Transaction.id).where(Transaction.client_id == client_id)
+            )
+        return None
+
+    monkeypatch.setattr(ledger, "find_by_client_id", find_or_lose_race)
+
+    res = client.post(
+        "/api/voice-entry/commit",
+        json={
+            "shopkeeper_id": 1,
+            "client_id": "qa-race-001",
+            "intent": "ADD_UDHAAR",
+            "customer_name": "Ali Raza",
+            "amount_pkr": 1500,
+            "items": [],
+            "raw_transcript": "Ali bhai ke naam 1500 rupay likh lo",
+            "confidence_score": 0.94,
+        },
+    )
+
+    # The second send gets the saved entry, not an error.
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["committed"] is True
+    assert body["transaction_id"] == winner_id["value"]
+    # The money and the rows moved once, not twice.
+    assert balance(db, "Ali Raza") == 2500.0  # 1000 seeded + 1500
+    assert transaction_count(db) == 1
 
 
 def test_commit_rejects_unknown_intent(client):

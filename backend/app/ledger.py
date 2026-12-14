@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .ai_pipeline import ExtractedEntry, item_summary
@@ -181,11 +182,43 @@ def restore_stock(db: Session, shopkeeper_id: int, items: List[dict]) -> List[di
     return _move_stock(db, shopkeeper_id, items, 1.0)
 
 
+def find_by_client_id(
+    db: Session, shopkeeper_id: int, client_id: str
+) -> Optional[Transaction]:
+    """The saved entry with this phone number, inside one shop only."""
+    if not client_id:
+        return None
+    return db.scalar(
+        select(Transaction).where(
+            Transaction.shopkeeper_id == shopkeeper_id,
+            Transaction.client_id == client_id,
+        )
+    )
+
+
+def _duplicate_result(db: Session, entry: ExtractedEntry, existing_tx: Transaction) -> dict:
+    """Reply for a resent entry: the saved row, with no new balance or stock move."""
+    customer = db.get(Customer, existing_tx.customer_id)
+    balance = round(float(customer.total_balance_pkr), 2) if customer is not None else 0.0
+    return {
+        "customer": customer,
+        "customer_is_new": False,
+        "transaction": existing_tx,
+        "current_balance_pkr": balance,
+        "new_balance_pkr": balance,
+        "stock_changes": [],
+        "confirmation_message_urdu": build_confirmation(
+            entry, current_balance_pkr=balance
+        ),
+    }
+
+
 def apply_entry(
     db: Session,
     shopkeeper_id: int,
     entry: ExtractedEntry,
     commit: bool = True,
+    client_id: Optional[str] = None,
 ) -> dict:
     """Preview or apply one parsed entry. Returns a dict of the changes."""
     tx_type = UDHAAR_GIVEN if entry.intent == "ADD_UDHAAR" else PAYMENT_RECEIVED
@@ -197,6 +230,13 @@ def apply_entry(
         raise LedgerError("Baat samajh nahi aayi. Dobara bolen.", 422)
     if not entry.customer_name:
         raise LedgerError("Customer ka naam nahi mila.", 422)
+
+    if commit and client_id:
+        existing_tx = find_by_client_id(db, shopkeeper_id, client_id)
+        if existing_tx is not None:
+            # The phone resent this entry (lost reply, double tap). Return the
+            # saved row, change nothing: no new balance move, no stock move.
+            return _duplicate_result(db, entry, existing_tx)
 
     existing = find_customer(db, shopkeeper_id, entry.customer_name)
     current_balance = round(existing.total_balance_pkr, 2) if existing else 0.0
@@ -237,6 +277,8 @@ def apply_entry(
 
     transaction = Transaction(
         customer_id=customer.id if customer.id else 0,
+        shopkeeper_id=shopkeeper_id,
+        client_id=client_id,
         type=tx_type,
         amount_pkr=amount,
         items_summary=item_summary(entry.items),
@@ -247,19 +289,35 @@ def apply_entry(
 
     stock_changes: List[dict] = []
     if commit:
-        # Atomic balance change. Read-modify-write in Python loses money when two
-        # entries arrive together; UPDATE ... balance = balance + delta cannot.
-        db.execute(
-            update(Customer)
-            .where(Customer.id == customer.id)
-            .values(total_balance_pkr=Customer.total_balance_pkr + delta)
-            .execution_options(synchronize_session=False)
-        )
-        db.add(transaction)
-        db.flush()
-        if entry.intent == "ADD_UDHAAR":
-            stock_changes = deduct_stock(db, shopkeeper_id, entry.items)
-        db.commit()
+        try:
+            # Atomic balance change. Read-modify-write in Python loses money when
+            # two entries arrive together; UPDATE ... balance = balance + delta
+            # cannot.
+            db.execute(
+                update(Customer)
+                .where(Customer.id == customer.id)
+                .values(total_balance_pkr=Customer.total_balance_pkr + delta)
+                .execution_options(synchronize_session=False)
+            )
+            db.add(transaction)
+            db.flush()
+            if entry.intent == "ADD_UDHAAR":
+                stock_changes = deduct_stock(db, shopkeeper_id, entry.items)
+            db.commit()
+        except IntegrityError:
+            # Two sends with the same client_id arrived at the same time. The
+            # other request saved its row first, so the one-client_id-per-shop
+            # rule stopped ours. Undo our half-done work and answer with the row
+            # that won, so the phone sees the saved entry and not an error.
+            db.rollback()
+            winner = find_by_client_id(db, shopkeeper_id, client_id)
+            if winner is not None:
+                logger.info(
+                    "client_id %s raced: returning entry %s saved by the first request",
+                    client_id, winner.id,
+                )
+                return _duplicate_result(db, entry, winner)
+            raise
         db.refresh(transaction)
         db.refresh(customer)
         new_balance = round(customer.total_balance_pkr, 2)

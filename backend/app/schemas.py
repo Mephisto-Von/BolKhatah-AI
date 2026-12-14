@@ -202,8 +202,14 @@ class TextEntryIn(BaseModel):
 
 
 class CommitIn(BaseModel):
-    """Payload sent by the UI after the shopkeeper taps 'Theek Hai'."""
+    """Payload sent by the UI after the shopkeeper taps 'Theek Hai'.
 
+    client_id is the phone-made number for this entry. It stays the same on a
+    resend, so the server can say "already saved" instead of saving twice.
+    Optional: older app versions send none, and they behave as before.
+    """
+
+    client_id: Optional[str] = Field(default=None, max_length=64)
     intent: Intent
     customer_name: str = Field(min_length=1, max_length=120)
     amount_pkr: float = Field(ge=0)

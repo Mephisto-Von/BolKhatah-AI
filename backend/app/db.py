@@ -58,6 +58,8 @@ def _ensure_columns() -> None:
         },
         "transactions": {
             "items_json": "VARCHAR(1000)",
+            "shopkeeper_id": "INTEGER",
+            "client_id": "VARCHAR(64)",
         },
     }
     with engine.begin() as conn:
