@@ -24,6 +24,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete as sa_delete, func, select, update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import ai_pipeline, ledger
@@ -1158,6 +1159,60 @@ def test_commit_same_client_id_race_returns_saved_entry(client, db, session_fact
     # The money and the rows moved once, not twice.
     assert balance(db, "Ali Raza") == 2500.0  # 1000 seeded + 1500
     assert transaction_count(db) == 1
+
+
+def test_init_db_upgrades_old_file_and_blocks_duplicate_client_id(tmp_path, monkeypatch):
+    """An old khata file gains the unique rule, so a same-time resend is stopped.
+
+    A deployed bolkhata.db made before client_id has the table but not the
+    columns and not the one-client_id-per-shop rule. init_db must add both, and
+    a second start on the same file must not fail.
+    """
+    import sqlite3
+
+    from app import db as app_db
+
+    path = tmp_path / "old_bolkhata.db"
+    raw = sqlite3.connect(path)
+    raw.executescript(
+        """
+        CREATE TABLE shopkeepers (
+            id INTEGER PRIMARY KEY, shop_name VARCHAR(160), phone_number VARCHAR(32)
+        );
+        CREATE TABLE transactions (
+            id INTEGER PRIMARY KEY, customer_id INTEGER, type VARCHAR(32),
+            amount_pkr FLOAT, items_summary VARCHAR(500),
+            raw_transcript VARCHAR(1000), confidence_score FLOAT,
+            created_at DATETIME
+        );
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    old_file = create_engine(f"sqlite:///{path}", future=True)
+    monkeypatch.setattr(app_db, "engine", old_file)
+    app_db.init_db()
+    app_db.init_db()  # a restart on the upgraded file must also work
+
+    with old_file.connect() as conn:
+        columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(transactions)")}
+        indexes = [row[1] for row in conn.exec_driver_sql("PRAGMA index_list(transactions)")]
+    assert {"shopkeeper_id", "client_id"} <= columns
+    assert indexes.count("uq_transactions_shop_client") == 1
+
+    insert = (
+        "INSERT INTO transactions "
+        "(customer_id, shopkeeper_id, client_id, type, amount_pkr, confidence_score) "
+        "VALUES (1, 1, 'old-file-1', 'UDHAAR_GIVEN', 10, 0.9)"
+    )
+    with old_file.begin() as conn:
+        conn.exec_driver_sql(insert)
+    # The second send with the same number is stopped by the new rule.
+    with pytest.raises(IntegrityError):
+        with old_file.begin() as conn:
+            conn.exec_driver_sql(insert)
+    old_file.dispose()
 
 
 def test_commit_rejects_unknown_intent(client):
