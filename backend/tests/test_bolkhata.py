@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -2095,3 +2096,159 @@ def test_live_speech_to_text():
     assert provider in {"openai", "groq"}
     assert len(transcript.strip()) > 0
     print(f"\nLIVE TRANSCRIPT ({provider}): {transcript}")
+
+
+# --------------------------------------------------------------------------- #
+# Daily automatic backup of bolkhata.db and its restore path
+# --------------------------------------------------------------------------- #
+
+def _make_plain_khata(path):
+    """A small SQLite file with the tables the restore check looks for."""
+    con = sqlite3.connect(str(path))
+    try:
+        con.executescript(
+            "CREATE TABLE shopkeepers (id INTEGER PRIMARY KEY, shop_name TEXT);"
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);"
+            "CREATE TABLE transactions (id INTEGER PRIMARY KEY);"
+        )
+        con.execute("INSERT INTO shopkeepers (shop_name) VALUES ('Ali Kiryana')")
+        con.execute("INSERT INTO customers (name) VALUES ('Ali Raza')")
+        con.commit()
+    finally:
+        con.close()
+
+
+def _point_backup_at(monkeypatch, tmp_path, *, keep=14, hours=24, enabled=True):
+    """Send the backup code to a throwaway database and folder."""
+    from app import auto_backup
+
+    db_file = tmp_path / "khata.db"
+    monkeypatch.setattr(auto_backup.settings, "database_url", f"sqlite:///{db_file.as_posix()}")
+    monkeypatch.setattr(auto_backup.settings, "backup_dir", str(tmp_path / "backups"))
+    monkeypatch.setattr(auto_backup.settings, "backup_keep", keep)
+    monkeypatch.setattr(auto_backup.settings, "backup_interval_hours", hours)
+    monkeypatch.setattr(auto_backup.settings, "backup_enabled", enabled)
+    return auto_backup, db_file
+
+
+def test_daily_backup_saves_a_full_copy_and_keeps_the_newest(tmp_path, monkeypatch):
+    auto_backup, db_file = _point_backup_at(monkeypatch, tmp_path, keep=2)
+    _make_plain_khata(db_file)
+    day = datetime(2026, 12, 10, 9, 0, 0)
+
+    first = auto_backup.create_backup(now=day)
+    assert first.exists()
+    con = sqlite3.connect(str(first))
+    try:
+        assert con.execute("SELECT name FROM customers").fetchone()[0] == "Ali Raza"
+    finally:
+        con.close()
+
+    second = auto_backup.create_backup(now=day + timedelta(days=1))
+    third = auto_backup.create_backup(now=day + timedelta(days=2))
+
+    assert auto_backup.list_backups() == [third, second]
+    assert not first.exists()  # keep=2 deleted the oldest
+    assert auto_backup.latest_backup() == third
+
+
+def test_daily_backup_runs_once_a_day_not_on_every_check(tmp_path, monkeypatch):
+    auto_backup, db_file = _point_backup_at(monkeypatch, tmp_path)
+    _make_plain_khata(db_file)
+    now = datetime.now()
+
+    first = auto_backup.run_due_backup(now=now)
+    assert first is not None and first.exists()
+
+    # The server checks again at once: nothing to do, and no second file.
+    assert auto_backup.run_due_backup(now=now) is None
+    assert len(auto_backup.list_backups()) == 1
+
+    # A day later the copy is old, so a new one is made.
+    made_at = datetime.fromtimestamp(first.stat().st_mtime)
+    later = auto_backup.run_due_backup(now=made_at + timedelta(hours=25))
+    assert later is not None and later != first
+    assert len(auto_backup.list_backups()) == 2
+
+    # Switched off, nothing happens.
+    monkeypatch.setattr(auto_backup.settings, "backup_enabled", False)
+    assert auto_backup.run_due_backup(now=made_at + timedelta(days=9)) is None
+
+
+def test_restore_puts_the_saved_database_back_and_keeps_a_safety_copy(tmp_path, monkeypatch):
+    auto_backup, db_file = _point_backup_at(monkeypatch, tmp_path)
+    _make_plain_khata(db_file)
+    saved = auto_backup.create_backup()
+
+    # A wrong entry (or a bad update) lands after the backup was made.
+    con = sqlite3.connect(str(db_file))
+    con.execute("INSERT INTO customers (name) VALUES ('Ghalat Entry')")
+    con.commit()
+    con.close()
+    db_file.with_name(db_file.name + "-wal").write_bytes(b"old log")
+
+    monkeypatch.setattr(auto_backup, "_server_is_running", lambda *a, **k: False)
+    target, safety = auto_backup.restore_backup_file()
+
+    assert target == db_file
+    con = sqlite3.connect(str(db_file))
+    try:
+        assert [r[0] for r in con.execute("SELECT name FROM customers")] == ["Ali Raza"]
+    finally:
+        con.close()
+    assert not db_file.with_name(db_file.name + "-wal").exists()
+
+    assert safety is not None and safety.exists()
+    con = sqlite3.connect(str(safety))
+    try:
+        assert [r[0] for r in con.execute("SELECT name FROM customers")] == ["Ali Raza", "Ghalat Entry"]
+    finally:
+        con.close()
+    assert saved.exists()
+
+
+def test_restore_refuses_while_server_runs_and_refuses_a_wrong_file(tmp_path, monkeypatch):
+    auto_backup, db_file = _point_backup_at(monkeypatch, tmp_path)
+    _make_plain_khata(db_file)
+    auto_backup.create_backup()
+
+    monkeypatch.setattr(auto_backup, "_server_is_running", lambda *a, **k: True)
+    with pytest.raises(auto_backup.BackupError, match="Server"):
+        auto_backup.restore_backup_file()
+
+    monkeypatch.setattr(auto_backup, "_server_is_running", lambda *a, **k: False)
+    junk = tmp_path / "notes.db"
+    junk.write_text("yeh khata nahi hai", encoding="utf-8")
+    with pytest.raises(auto_backup.BackupError, match="BolKhata"):
+        auto_backup.restore_backup_file(junk)
+
+    # The live database is untouched by both refusals.
+    con = sqlite3.connect(str(db_file))
+    try:
+        assert con.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 1
+    finally:
+        con.close()
+
+
+def test_cli_snapshot_list_and_restore(tmp_path, monkeypatch, capsys):
+    auto_backup, db_file = _point_backup_at(monkeypatch, tmp_path)
+    _make_plain_khata(db_file)
+    from app import backup_cli
+
+    assert backup_cli.main(["snapshot"]) == 0
+    assert "Backup saved" in capsys.readouterr().out
+
+    assert backup_cli.main(["list"]) == 0
+    assert "bolkhata-" in capsys.readouterr().out
+
+    monkeypatch.setattr(auto_backup, "_server_is_running", lambda *a, **k: False)
+    assert backup_cli.main(["restore"]) == 0
+    out = capsys.readouterr().out
+    assert "Restored" in out
+    assert "Purana database" in out
+
+    # No copy at all: a clear message, not a crash.
+    for copy in auto_backup.list_backups():
+        copy.unlink()
+    assert backup_cli.main(["restore"]) == 1
+    assert "backup file nahi mili" in capsys.readouterr().out

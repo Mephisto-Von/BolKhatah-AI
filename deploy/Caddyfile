@@ -1,0 +1,11 @@
+# Caddy gets a free HTTPS certificate and sends all traffic to the API.
+# The domain and e-mail come from the shell (see docker-compose.yml).
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$BOLKHATA_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy api:8000
+}

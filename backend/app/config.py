@@ -60,6 +60,13 @@ class Settings(BaseSettings):
     )
     max_upload_mb: int = 15
 
+    # Daily automatic backup of the SQLite file (see app/auto_backup.py).
+    # On by default. Empty backup_dir = a "backups" folder next to bolkhata.db.
+    backup_enabled: bool = True
+    backup_dir: str = ""
+    backup_interval_hours: float = 24
+    backup_keep: int = 14
+
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

@@ -1,0 +1,69 @@
+# BolKhata AI behind HTTPS on a small VPS.
+# Start:  docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d --build
+# See deploy/README.md for the full plan.
+
+services:
+  api:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Fixed paths inside the container. The SQLite file and its backups
+      # live on the named volume, so a rebuild keeps the khata.
+      DATABASE_URL: sqlite:////data/bolkhata.db
+      BACKUP_DIR: /data/backups
+      # Caddy runs on 172.28.0.2 and is the only peer the API can see.
+      # The login rate limit reads the client IP from X-Forwarded-For
+      # only for this address (see app/main.py).
+      TRUSTED_PROXY_HOSTS: 172.28.0.2
+    volumes:
+      - khata-data:/data
+    expose:
+      - "8000"
+    networks:
+      edge:
+        ipv4_address: 172.28.0.3
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    environment:
+      BOLKHATA_DOMAIN: ${BOLKHATA_DOMAIN:?set BOLKHATA_DOMAIN in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      edge:
+        ipv4_address: 172.28.0.2
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  khata-data:
+  caddy-data:
+  caddy-config:

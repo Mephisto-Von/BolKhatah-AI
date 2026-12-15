@@ -5,6 +5,7 @@ __pycache__/
 .pytest_cache/
 backend/bolkhata.db
 backend/*.db
+backend/backups/
 
 # Node / Next.js
 node_modules/

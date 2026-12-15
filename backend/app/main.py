@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import ai_pipeline, ledger
+from . import ai_pipeline, auto_backup, ledger
 from .ai_pipeline import ExtractedEntry, PipelineError
 from .auth import authenticate, create_token, current_shop
 from .config import settings
@@ -61,6 +61,7 @@ app.add_middleware(
 @app.on_event("startup")
 def _startup() -> None:
     init_db()
+    auto_backup.start_scheduler()
     logger.info("BolKhata ready. STT=%s LLM=%s", settings.resolved_stt_provider(), settings.resolved_llm_provider())
 
 

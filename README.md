@@ -437,6 +437,50 @@ The file has `customers`, `transactions` (inside each customer) and `inventory`.
 Tested by `test_cli_exports_wipes_and_restores_a_database`: export, delete every row,
 import, and compare the totals.
 
+### Daily automatic copy of the whole database
+
+The server writes a full copy of `bolkhata.db` into `backend/backups/` once a day.
+It checks every 10 minutes and makes a copy when the newest one is 24 hours old.
+It also makes the first copy at the first start. The newest 14 copies are kept.
+The copy uses SQLite's own backup call, so it is safe while the server runs.
+Settings in `backend/.env` (all optional):
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `BACKUP_ENABLED` | `true` | Set to `false` to turn the daily copy off |
+| `BACKUP_DIR` | `backups` next to the database | Where copies go. Use a USB disk or a synced folder to survive a disk failure |
+| `BACKUP_INTERVAL_HOURS` | `24` | Hours between copies. `0` turns it off |
+| `BACKUP_KEEP` | `14` | Number of copies to keep |
+
+A copy on the same disk does not survive a dead disk. Point `BACKUP_DIR` at a
+second disk, a USB drive or a synced folder for that.
+
+```bash
+cd backend
+
+# Save a copy now
+.venv/Scripts/python.exe -m app.backup_cli snapshot
+
+# Show the copies, newest first
+.venv/Scripts/python.exe -m app.backup_cli list
+
+# Stop the server first (Ctrl+C), then put the newest copy back
+.venv/Scripts/python.exe -m app.backup_cli restore
+
+# Or put one chosen copy back
+.venv/Scripts/python.exe -m app.backup_cli restore backups/bolkhata-2026-12-14_030000.db
+```
+
+`restore` refuses while the API answers on port 8000, refuses a file that is not
+a BolKhata database, and saves the old database as
+`bolkhata-before-restore-<stamp>.db` before it writes. A wrong choice can then be
+undone by restoring that file. Start the server again after the restore.
+Tested by `test_daily_backup_saves_a_full_copy_and_keeps_the_newest`,
+`test_daily_backup_runs_once_a_day_not_on_every_check`,
+`test_restore_puts_the_saved_database_back_and_keeps_a_safety_copy`,
+`test_restore_refuses_while_server_runs_and_refuses_a_wrong_file` and
+`test_cli_snapshot_list_and_restore`.
+
 ## Ledger rules
 
 - `ADD_UDHAAR` adds the amount to the customer balance and reduces stock for each

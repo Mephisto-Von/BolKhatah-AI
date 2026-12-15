@@ -1,7 +1,12 @@
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# Tests must not start the daily backup loop on the developer's real database.
+# The backup functions are tested directly instead.
+os.environ.setdefault("BOLKHATA_BACKUP_ENABLED", "0")
 
 import pytest
 
